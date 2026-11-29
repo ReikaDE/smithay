@@ -1196,7 +1196,7 @@ where
         &self,
         _state: &mut D,
         _client: &Client,
-        _resource: &ExtImageCopyCaptureCursorSessionV1,
+        resource: &ExtImageCopyCaptureCursorSessionV1,
         request: ext_image_copy_capture_cursor_session_v1::Request,
         _dh: &DisplayHandle,
         data_init: &mut DataInit<'_, D>,
@@ -1206,7 +1206,11 @@ where
                 let mut inner = self.inner.lock().unwrap();
 
                 if inner.session_obj.is_some() {
-                    // Protocol error: only one session allowed
+                    drop(inner);
+                    resource.post_error(
+                        ext_image_copy_capture_cursor_session_v1::Error::DuplicateSession,
+                        "get_capture_session sent more than once",
+                    );
                     return;
                 }
 
@@ -1405,5 +1409,112 @@ where
         }
 
         state.frame_aborted(frame_ref);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{Read, Write},
+        os::unix::net::UnixStream,
+    };
+
+    use wayland_server::{Display, backend::ClientData, protocol::wl_pointer};
+
+    use super::*;
+
+    struct State {
+        capture: ImageCopyCaptureState,
+    }
+
+    impl ImageCopyCaptureHandler for State {
+        fn image_copy_capture_state(&mut self) -> &mut ImageCopyCaptureState {
+            &mut self.capture
+        }
+
+        fn capture_constraints(&mut self, _source: &ImageCaptureSource) -> Option<BufferConstraints> {
+            None
+        }
+
+        fn new_session(&mut self, _session: Session) {}
+
+        fn frame(&mut self, _session: &SessionRef, _frame: Frame) {}
+    }
+
+    struct PointerData;
+
+    impl Dispatch2<WlPointer, State> for PointerData {
+        fn request(
+            &self,
+            _state: &mut State,
+            _client: &Client,
+            _resource: &WlPointer,
+            _request: wl_pointer::Request,
+            _dh: &DisplayHandle,
+            _data_init: &mut DataInit<'_, State>,
+        ) {
+        }
+    }
+
+    crate::delegate_dispatch2!(State);
+
+    struct TestClientData;
+
+    impl ClientData for TestClientData {}
+
+    #[test]
+    fn second_get_capture_session_is_a_protocol_error() {
+        let mut display = Display::<State>::new().unwrap();
+        let mut dh = display.handle();
+        let mut state = State {
+            capture: ImageCopyCaptureState::new::<State>(&dh),
+        };
+
+        let (server, mut socket) = UnixStream::pair().unwrap();
+        let client = dh.insert_client(server, Arc::new(TestClientData)).unwrap();
+
+        // Objects the server creates can be used in requests like any other.
+        let pointer = client
+            .create_resource::<WlPointer, _, State>(&dh, 1, PointerData)
+            .unwrap();
+        let cursor_session = client
+            .create_resource::<ExtImageCopyCaptureCursorSessionV1, _, State>(
+                &dh,
+                1,
+                CursorSessionData {
+                    inner: Arc::new(Mutex::new(CursorSessionInner::new(
+                        ImageCaptureSource::new(),
+                        pointer,
+                    ))),
+                    user_data: Arc::new(UserDataMap::new()),
+                },
+            )
+            .unwrap();
+        let cursor_session_id = cursor_session.id().protocol_id();
+
+        // get_capture_session (opcode 1, 12 bytes) for the new ids 2 and 3.
+        for new_id in [2, 3] {
+            for word in [cursor_session_id, 12 << 16 | 1, new_id] {
+                socket.write_all(&word.to_ne_bytes()).unwrap();
+            }
+        }
+        display.dispatch_clients(&mut state).unwrap();
+        // Destroys the killed client, so that reading ends at the last event.
+        display.dispatch_clients(&mut state).unwrap();
+        assert!(!cursor_session.is_alive());
+
+        socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut events = Vec::new();
+        socket.read_to_end(&mut events).unwrap();
+        let word = |i: usize| u32::from_ne_bytes(events[i * 4..][..4].try_into().unwrap());
+
+        // The only event is wl_display.error (opcode 0 of object 1).
+        assert_eq!(word(0), 1);
+        assert_eq!(word(1), (events.len() as u32) << 16);
+        assert_eq!(word(2), cursor_session_id);
+        assert_eq!(
+            word(3),
+            ext_image_copy_capture_cursor_session_v1::Error::DuplicateSession as u32
+        );
     }
 }
