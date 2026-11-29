@@ -367,6 +367,9 @@ blocking the compositor while they resume.
 calls `create_frame` while the session still has an active frame, as the protocol requires. Previously
 the request was accepted and the extra frame was silently added to the session.
 
+`ext_image_copy_capture_cursor_session_v1` now raises the `duplicate_session` protocol error when a
+client calls `get_capture_session` more than once. Previously the second request caused a panic.
+
 ## 0.7.0
 
 ### Breaking changes
