@@ -373,6 +373,9 @@ fails (e.g. with `ENOMEM`). The cursor plane is skipped for that frame instead.
 `ext_image_copy_capture_cursor_session_v1` now raises the `duplicate_session` protocol error when a
 client calls `get_capture_session` more than once. Previously the second request caused a panic.
 
+`X11Surface::opacity` is now `None` again after a client deletes `_NET_WM_WINDOW_OPACITY`. Previously
+the last value was kept, so a window that Wine faded in from 0 stayed invisible.
+
 ## 0.7.0
 
 ### Breaking changes
