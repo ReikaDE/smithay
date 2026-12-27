@@ -62,9 +62,8 @@ impl EventSource for SecurityContextListenerSource {
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         break;
                     }
-                    Err(err) => {
-                        tracing::warn!(?err, "Failed to accept a new security context client");
-                        break;
+                    Err(e) => {
+                        return Err(e);
                     }
                 }
             }
